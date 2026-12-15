@@ -10,10 +10,6 @@ MDK-ARM/EventRecorderStub.scvd
 *.o
 *.d
 *.crf
-*.axf
-*.hex
-*.bin
-*.elf
 *.map
 *.lst
 *.htm
