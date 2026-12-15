@@ -1,0 +1,32 @@
+# STM32CubeMX 临时文件
+.mxproject
+
+# Keil MDK 编译与界面缓存
+MDK-ARM/STM32H743VIT6_Borad_Project/
+MDK-ARM/DebugConfig/
+MDK-ARM/RTE/
+MDK-ARM/EventRecorderStub.scvd
+*.uvguix.*
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.elf
+*.map
+*.lst
+*.htm
+*.dep
+*.lnp
+*.iex
+*.bak
+*.scvd
+*.dbgconf
+JLinkLog.txt
+
+# 本地 IDE 配置与系统临时文件
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
