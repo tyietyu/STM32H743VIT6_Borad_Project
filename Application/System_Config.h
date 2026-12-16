@@ -5,5 +5,6 @@
 #include "key.h"
 #include "ulog.h"
 #include "at24c02.h"
+#include "w25q128.h"
 
 #endif /* _SYSTEM_CONFIG_H_ */

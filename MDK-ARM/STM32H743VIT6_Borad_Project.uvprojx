@@ -3302,6 +3302,16 @@
               <FileType>1</FileType>
               <FilePath>..\HARDWARE\KEY\key.c</FilePath>
             </File>
+            <File>
+              <FileName>driver_w25qxx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\NOR_FLASH\driver_w25qxx.c</FilePath>
+            </File>
+            <File>
+              <FileName>w25q128.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\HARDWARE\NOR_FLASH\w25q128.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

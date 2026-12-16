@@ -301,10 +301,40 @@ void ethTask(void *argument)
 void norflashTask(void *argument)
 {
   /* USER CODE BEGIN norflashTask */
+  w25q128_status_t flash_status;
+  uint8_t          mfr = 0U;
+  uint16_t         dev_id = 0U;
+  uint8_t          uid[8] = {0};
+
+  (void)argument;
+
+  flash_status = W25Q128_Init();
+  if (flash_status == W25Q128_OK)
+  {
+    if (W25Q128_ReadJedecId(&mfr, &dev_id) == W25Q128_OK)
+    {
+      ULOG_INFO("W25Q128 init ok, JEDEC=0x%02X%04X", mfr, dev_id);
+    }
+    else
+    {
+      ULOG_INFO("W25Q128 init ok");
+    }
+
+    if (W25Q128_ReadUniqueId(uid) == W25Q128_OK)
+    {
+      ULOG_INFO("W25Q128 UID=%02X%02X%02X%02X%02X%02X%02X%02X",
+                uid[0], uid[1], uid[2], uid[3], uid[4], uid[5], uid[6], uid[7]);
+    }
+  }
+  else
+  {
+    ULOG_ERROR("W25Q128 init failed, err=%d", (int)flash_status);
+  }
+
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+    osDelay(100);
   }
   /* USER CODE END norflashTask */
 }
