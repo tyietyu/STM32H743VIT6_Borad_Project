@@ -2,5 +2,7 @@
 #define _SYSTEM_CONFIG_H_
 
 #include "led.h"
+#include "ulog.h"
+#include "at24c02.h"
 
 #endif /* _SYSTEM_CONFIG_H_ */

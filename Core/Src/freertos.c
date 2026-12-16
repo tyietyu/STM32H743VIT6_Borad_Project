@@ -168,7 +168,7 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
   */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
-
+  (void)ulog_port_init();
   /* USER CODE END Init */
 
   /* USER CODE BEGIN RTOS_MUTEX */
@@ -250,8 +250,9 @@ void led_keyTask(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    LED_Toggle();
-    osDelay(200);
+    LED_Blink(LED_1, 200U);
+    LED_Blink(LED_2, 1000U);
+    osDelay(10);
   }
   /* USER CODE END led_keyTask */
 }
@@ -302,10 +303,20 @@ void norflashTask(void *argument)
 void eepromTask(void *argument)
 {
   /* USER CODE BEGIN eepromTask */
+  at24c02_status_t eeprom_init_status = AT24C02_Init();
+  if (eeprom_init_status == AT24C02_OK)
+  {
+    ULOG_INFO("AT24C02 init ok");
+  }
+  else
+  {
+    ULOG_ERROR("AT24C02 init failed, err=%d", (int)eeprom_init_status);
+  }
+
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+    osDelay(100);
   }
   /* USER CODE END eepromTask */
 }
@@ -320,11 +331,8 @@ void eepromTask(void *argument)
 void logTask(void *argument)
 {
   /* USER CODE BEGIN logTask */
-  /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
-  }
+  ULOG_INFO("System log ready (USART1 115200)");
+  ulog_task_loop();
   /* USER CODE END logTask */
 }
 

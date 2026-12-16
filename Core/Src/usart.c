@@ -21,7 +21,7 @@
 #include "usart.h"
 
 /* USER CODE BEGIN 0 */
-
+#include "ulog.h"
 /* USER CODE END 0 */
 
 UART_HandleTypeDef huart7;
@@ -532,5 +532,13 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* uartHandle)
 }
 
 /* USER CODE BEGIN 1 */
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+  ulog_uart_tx_cplt_callback(huart);
+}
 
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  ulog_uart_error_callback(huart);
+}
 /* USER CODE END 1 */
