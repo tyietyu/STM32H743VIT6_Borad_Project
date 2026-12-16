@@ -52,7 +52,7 @@
 osThreadId_t LED_KEY_TaskHandle;
 const osThreadAttr_t LED_KEY_Task_attributes = {
   .name = "LED_KEY_Task",
-  .stack_size = 128 * 4,
+  .stack_size = 256 * 4,
   .priority = (osPriority_t) osPriorityLow,
 };
 /* Definitions for ETH_Task */
@@ -142,7 +142,7 @@ const osThreadAttr_t RTC_Task_attributes = {
 
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
-
+static void prv_key_log_callback(key_id_t key, key_event_t event, void *user_data);
 /* USER CODE END FunctionPrototypes */
 
 void led_keyTask(void *argument);
@@ -169,6 +169,7 @@ void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
   (void)ulog_port_init();
+  (void)KEY_Init();
   /* USER CODE END Init */
 
   /* USER CODE BEGIN RTOS_MUTEX */
@@ -247,12 +248,27 @@ void MX_FREERTOS_Init(void) {
 void led_keyTask(void *argument)
 {
   /* USER CODE BEGIN led_keyTask */
+  uint32_t tick;
+
+  (void)argument;
+  (void)KEY_Init();
+
+  (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_SINGLE_CLICK, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_DOUBLE_CLICK, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_LONG_PRESS_START, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_SINGLE_CLICK, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_DOUBLE_CLICK, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_LONG_PRESS_START, prv_key_log_callback, NULL);
+
+  tick = osKernelGetTickCount();
   /* Infinite loop */
   for(;;)
   {
+    KEY_Process();
     LED_Blink(LED_1, 200U);
     LED_Blink(LED_2, 1000U);
-    osDelay(10);
+    tick += KEY_SCAN_PERIOD_MS;
+    (void)osDelayUntil(tick);
   }
   /* USER CODE END led_keyTask */
 }
@@ -484,6 +500,10 @@ void rtcTask(void *argument)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
-
+static void prv_key_log_callback(key_id_t key, key_event_t event, void *user_data)
+{
+  (void)user_data;
+  ULOG_INFO("[KEY] %s %s", KEY_GetName(key), KEY_GetEventName(event));
+}
 /* USER CODE END Application */
 
