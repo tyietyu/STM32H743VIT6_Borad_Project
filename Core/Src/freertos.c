@@ -27,16 +27,27 @@
 /* USER CODE BEGIN Includes */
 #include "usb_device.h"
 #include "System_Config.h"
+#include "queue.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+typedef enum
+{
+  CMD_NONE = 0,
+  CMD_TOGGLE_ENABLE,        /* KEY_1 单击: 使能/下使能切换 */
+  CMD_DIAG_AND_SAFE_RESET,  /* KEY_1 长按: 停机下使能并打印完整诊断快照 */
+  CMD_STEP_TOGGLE_10DEG,    /* KEY_2 单击: +10° <-> 0° 交替往返点位测试 */
+  CMD_EMERGENCY_STOP        /* KEY_2 长按: 急停并下使能 (无视静默窗优先执行) */
+} eRob_KeyCmd_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define EROB_TASK_PERIOD_MS         (20U)
+#define EROB_SUMMARY_PERIOD_MS      (500U)
+#define EROB_CMD_QUEUE_DEPTH        (8U)
+#define EROB_STEP_TEST_DEG          (60.0f)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -46,7 +57,11 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN Variables */
-
+static StaticQueue_t      s_can_cmd_queue_cb;
+static eRob_KeyCmd_t      s_can_cmd_queue_buf[EROB_CMD_QUEUE_DEPTH];
+static osMessageQueueId_t s_can_cmd_queue = NULL;
+static volatile uint8_t   s_estop_pending = 0U;
+static eRob_Axis_t        s_erob_axis;
 /* USER CODE END Variables */
 /* Definitions for LED_KEY_Task */
 osThreadId_t LED_KEY_TaskHandle;
@@ -87,8 +102,8 @@ const osThreadAttr_t LOG_Task_attributes = {
 osThreadId_t CANFD_TaskHandle;
 const osThreadAttr_t CANFD_Task_attributes = {
   .name = "CANFD_Task",
-  .stack_size = 512 * 4,
-  .priority = (osPriority_t) osPriorityNormal1,
+  .stack_size = 1024 * 4,
+  .priority = (osPriority_t) osPriorityAboveNormal1,
 };
 /* Definitions for RS485_Task */
 osThreadId_t RS485_TaskHandle;
@@ -143,6 +158,9 @@ const osThreadAttr_t RTC_Task_attributes = {
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
 static void prv_key_log_callback(key_id_t key, key_event_t event, void *user_data);
+static void prv_key_can_callback(key_id_t key, key_event_t event, void *user_data);
+static void prv_post_can_cmd(eRob_KeyCmd_t cmd);
+static void prv_exec_can_cmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_pos10);
 /* USER CODE END FunctionPrototypes */
 
 void led_keyTask(void *argument);
@@ -185,7 +203,16 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE END RTOS_TIMERS */
 
   /* USER CODE BEGIN RTOS_QUEUES */
-  /* add queues, ... */
+  {
+    const osMessageQueueAttr_t cmd_q_attr = {
+      .name    = "eRobCmdQ",
+      .cb_mem  = &s_can_cmd_queue_cb,
+      .cb_size = sizeof(s_can_cmd_queue_cb),
+      .mq_mem  = s_can_cmd_queue_buf,
+      .mq_size = sizeof(s_can_cmd_queue_buf),
+    };
+    s_can_cmd_queue = osMessageQueueNew(EROB_CMD_QUEUE_DEPTH, sizeof(eRob_KeyCmd_t), &cmd_q_attr);
+  }
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
@@ -253,12 +280,12 @@ void led_keyTask(void *argument)
   (void)argument;
   (void)KEY_Init();
 
-  (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_SINGLE_CLICK, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_SINGLE_CLICK, prv_key_can_callback, NULL);
   (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_DOUBLE_CLICK, prv_key_log_callback, NULL);
-  (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_LONG_PRESS_START, prv_key_log_callback, NULL);
-  (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_SINGLE_CLICK, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_1, KEY_EVENT_LONG_PRESS_START, prv_key_can_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_SINGLE_CLICK, prv_key_can_callback, NULL);
   (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_DOUBLE_CLICK, prv_key_log_callback, NULL);
-  (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_LONG_PRESS_START, prv_key_log_callback, NULL);
+  (void)KEY_RegisterCallback(KEY_2, KEY_EVENT_LONG_PRESS_START, prv_key_can_callback, NULL);
 
   tick = osKernelGetTickCount();
   /* Infinite loop */
@@ -392,10 +419,138 @@ void logTask(void *argument)
 void canfdTask(void *argument)
 {
   /* USER CODE BEGIN canfdTask */
+  eRob_AxisConfig_t cfg;
+  eRob_Status_t     bus_st;
+  eRob_State_t      prev_state        = EROB_STATE_BOOT_WAIT;
+  uint8_t           step_to_pos10     = 1U;
+  uint32_t          next_tick;
+  uint32_t          last_summary_tick = 0U;
+  uint32_t          last_boot_sec     = 0xFFFFFFFFU;
+
+  (void)argument;
+
+  /* 等待 LOG_Task 就绪后再输出启动信息 */
+  osDelay(200U);
+
+  eRob_AxisConfigDefault(&cfg, EROB_DEFAULT_NODE_ID);
+  (void)eRob_AxisPrepareBootWait(&s_erob_axis, &cfg);
+
+  bus_st = eRob_BusInit();
+  if (bus_st != EROB_OK)
+  {
+    ULOG_ERROR("[eRob%u] FDCAN1 bus init failed: %s",
+               (unsigned int)cfg.node_id, eRob_StatusName(bus_st));
+  }
+  else
+  {
+    ULOG_INFO("[eRob%u] Entering %ums power-on BOOT_WAIT (no CAN TX until gate elapsed)",
+              (unsigned int)cfg.node_id, (unsigned int)EROB_POWERON_WAIT_MS);
+  }
+
+  next_tick         = osKernelGetTickCount();
+  last_summary_tick = next_tick;
+
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+    if (bus_st == EROB_OK)
+    {
+      /* 1. 命令队列绝对优先: 先检查急停标志与队列中是否包含急停指令 */
+      if (s_estop_pending != 0U)
+      {
+        eRob_KeyCmd_t discard;
+        s_estop_pending = 0U;
+        if (s_can_cmd_queue != NULL)
+        {
+          while (osMessageQueueGet(s_can_cmd_queue, &discard, NULL, 0U) == osOK) {}
+        }
+        prv_exec_can_cmd(&s_erob_axis, CMD_EMERGENCY_STOP, &step_to_pos10);
+      }
+      else if (s_can_cmd_queue != NULL)
+      {
+        eRob_KeyCmd_t batch[EROB_CMD_QUEUE_DEPTH];
+        uint32_t      cnt       = 0U;
+        uint8_t       has_estop = 0U;
+        uint32_t      i;
+
+        while ((cnt < EROB_CMD_QUEUE_DEPTH) &&
+               (osMessageQueueGet(s_can_cmd_queue, &batch[cnt], NULL, 0U) == osOK))
+        {
+          if (batch[cnt] == CMD_EMERGENCY_STOP)
+          {
+            has_estop = 1U;
+          }
+          cnt++;
+        }
+
+        if (has_estop != 0U)
+        {
+          prv_exec_can_cmd(&s_erob_axis, CMD_EMERGENCY_STOP, &step_to_pos10);
+        }
+        else
+        {
+          for (i = 0U; i < cnt; i++)
+          {
+            prv_exec_can_cmd(&s_erob_axis, batch[i], &step_to_pos10);
+          }
+        }
+      }
+
+      /* 2. 启动 8s 门限检查与周期轮询 */
+      if (s_erob_axis.state == EROB_STATE_BOOT_WAIT)
+      {
+        uint32_t rem_ms = eRob_AxisBootWaitRemainingMs();
+        if (rem_ms > 0U)
+        {
+          uint32_t rem_sec = (rem_ms + 999U) / 1000U;
+          if (rem_sec != last_boot_sec)
+          {
+            last_boot_sec = rem_sec;
+            ULOG_INFO("[eRob%u] BOOT_WAIT: %lus remaining...",
+                      (unsigned int)cfg.node_id, (unsigned long)rem_sec);
+          }
+        }
+        else if (eRob_BusIsQuiet() == 0U)
+        {
+          eRob_Status_t init_st;
+          ULOG_INFO("[eRob%u] 8s boot wait elapsed, running eRob_AxisInit()...",
+                    (unsigned int)cfg.node_id);
+          init_st = eRob_AxisInit(&s_erob_axis, &cfg);
+          if (init_st != EROB_OK)
+          {
+            ULOG_WARNING("[eRob%u] AxisInit returned %s (auto-probe active if offline)",
+                         (unsigned int)cfg.node_id, eRob_StatusName(init_st));
+          }
+          last_summary_tick = osKernelGetTickCount();
+          prev_state        = s_erob_axis.state;
+        }
+      }
+      else
+      {
+        uint32_t now;
+        (void)eRob_AxisPoll(&s_erob_axis);
+
+        now = osKernelGetTickCount();
+        if ((s_erob_axis.state != prev_state) ||
+            ((uint32_t)(now - last_summary_tick) >= EROB_SUMMARY_PERIOD_MS))
+        {
+          prev_state        = s_erob_axis.state;
+          last_summary_tick = now;
+          eRob_AxisLogSummary(&s_erob_axis);
+        }
+      }
+    }
+
+    /* 3. 20ms 固定节拍调度: 发生超时阻塞时自动重同步，避免补偿追赶连发 */
+    {
+      uint32_t now = osKernelGetTickCount();
+      next_tick += EROB_TASK_PERIOD_MS;
+      if ((int32_t)(now - next_tick) >= 0)
+      {
+        next_tick = now + EROB_TASK_PERIOD_MS;
+      }
+      (void)osDelayUntil(next_tick);
+    }
   }
   /* USER CODE END canfdTask */
 }
@@ -534,6 +689,152 @@ static void prv_key_log_callback(key_id_t key, key_event_t event, void *user_dat
 {
   (void)user_data;
   ULOG_INFO("[KEY] %s %s", KEY_GetName(key), KEY_GetEventName(event));
+}
+
+static void prv_post_can_cmd(eRob_KeyCmd_t cmd)
+{
+  if (cmd == CMD_EMERGENCY_STOP)
+  {
+    /* 急停置位独立高优先标志，即使队列满也绝不丢失 */
+    s_estop_pending = 1U;
+  }
+
+  if (s_can_cmd_queue != NULL)
+  {
+    if (osMessageQueuePut(s_can_cmd_queue, &cmd, 0U, 0U) != osOK)
+    {
+      if (cmd != CMD_EMERGENCY_STOP)
+      {
+        ULOG_WARNING("[KEY] CAN cmd queue full, drop cmd=%d", (int)cmd);
+      }
+    }
+  }
+}
+
+static void prv_key_can_callback(key_id_t key, key_event_t event, void *user_data)
+{
+  (void)user_data;
+  ULOG_INFO("[KEY] %s %s", KEY_GetName(key), KEY_GetEventName(event));
+
+  if ((key == KEY_1) && (event == KEY_EVENT_SINGLE_CLICK))
+  {
+    prv_post_can_cmd(CMD_TOGGLE_ENABLE);
+  }
+  else if ((key == KEY_1) && (event == KEY_EVENT_LONG_PRESS_START))
+  {
+    prv_post_can_cmd(CMD_DIAG_AND_SAFE_RESET);
+  }
+  else if ((key == KEY_2) && (event == KEY_EVENT_SINGLE_CLICK))
+  {
+    prv_post_can_cmd(CMD_STEP_TOGGLE_10DEG);
+  }
+  else if ((key == KEY_2) && (event == KEY_EVENT_LONG_PRESS_START))
+  {
+    prv_post_can_cmd(CMD_EMERGENCY_STOP);
+  }
+}
+
+static void prv_exec_can_cmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_pos10)
+{
+  eRob_Status_t st;
+
+  if (cmd == CMD_EMERGENCY_STOP)
+  {
+    st = eRob_AxisEmergencyStop(axis);
+    if (st != EROB_OK)
+    {
+      ULOG_ERROR("[eRob%u] E-STOP failed: %s",
+                 (unsigned int)axis->cfg.node_id, eRob_StatusName(st));
+    }
+    *step_to_pos10 = (eRob_CountsToDeg(axis->actual_pos_counts, axis->cfg.zero_pos_counts) < (EROB_STEP_TEST_DEG * 0.5f)) ? 1U : 0U;
+    eRob_AxisLogSummary(axis);
+    return;
+  }
+
+  /* 8 秒启动门限期间拒绝一切常规控制命令 */
+  if (axis->state == EROB_STATE_BOOT_WAIT)
+  {
+    ULOG_WARNING("[eRob%u] BOOT_WAIT (%lu ms left), ignore cmd=%d",
+                 (unsigned int)axis->cfg.node_id,
+                 (unsigned long)eRob_AxisBootWaitRemainingMs(),
+                 (int)cmd);
+    return;
+  }
+
+  switch (cmd)
+  {
+    case CMD_TOGGLE_ENABLE:
+      if ((axis->state == EROB_STATE_ENABLING_WAIT) ||
+          (axis->state == EROB_STATE_ENABLED_IDLE) ||
+          (axis->state == EROB_STATE_MOVING))
+      {
+        st = eRob_AxisDisable(axis);
+        if (st != EROB_OK)
+        {
+          ULOG_WARNING("[eRob%u] KEY1 Disable failed: %s",
+                       (unsigned int)axis->cfg.node_id, eRob_StatusName(st));
+        }
+      }
+      else
+      {
+        st = eRob_AxisEnable(axis);
+        if (st == EROB_OK)
+        {
+          *step_to_pos10 = (eRob_CountsToDeg(axis->actual_pos_counts, axis->cfg.zero_pos_counts) < (EROB_STEP_TEST_DEG * 0.5f)) ? 1U : 0U;
+        }
+        else
+        {
+          ULOG_WARNING("[eRob%u] KEY1 Enable blocked/failed: %s",
+                       (unsigned int)axis->cfg.node_id, eRob_StatusName(st));
+        }
+      }
+      break;
+
+    case CMD_DIAG_AND_SAFE_RESET:
+      st = eRob_AxisDisable(axis);
+      if (st == EROB_ERR_BUS_QUIET)
+      {
+        st = eRob_AxisEmergencyStop(axis);
+      }
+      if (st != EROB_OK)
+      {
+        ULOG_WARNING("[eRob%u] KEY1-Long safe disable returned %s",
+                     (unsigned int)axis->cfg.node_id, eRob_StatusName(st));
+      }
+      (void)eRob_AxisRefreshDiag(axis);
+      eRob_AxisLogDiag(axis);
+      if (axis->error_code != 0U)
+      {
+        ULOG_WARNING("[eRob%u] Custom CAN has no fault-clear cmd; fix fault & power-cycle drive",
+                     (unsigned int)axis->cfg.node_id);
+      }
+      break;
+
+    case CMD_STEP_TOGGLE_10DEG:
+    {
+      float target_deg = (*step_to_pos10 != 0U) ? EROB_STEP_TEST_DEG : 0.0f;
+      st = eRob_AxisMoveAbsDeg(axis, target_deg);
+      if (st == EROB_OK)
+      {
+        ULOG_INFO("[eRob%u] KEY2 MoveAbs -> %s (target=%ld counts)",
+                  (unsigned int)axis->cfg.node_id,
+                  (*step_to_pos10 != 0U) ? "+10.00deg" : "+0.00deg",
+                  (long)axis->target_pos_counts);
+        *step_to_pos10 ^= 1U;
+      }
+      else
+      {
+        ULOG_WARNING("[eRob%u] KEY2 MoveAbs blocked: %s (state=%s)",
+                     (unsigned int)axis->cfg.node_id,
+                     eRob_StatusName(st),
+                     eRob_StateName(axis->state));
+      }
+      break;
+    }
+
+    default:
+      break;
+  }
 }
 /* USER CODE END Application */
 

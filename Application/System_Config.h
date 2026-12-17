@@ -6,5 +6,6 @@
 #include "ulog.h"
 #include "at24c02.h"
 #include "w25q128.h"
+#include "eRob70H100I.h"
 
 #endif /* _SYSTEM_CONFIG_H_ */

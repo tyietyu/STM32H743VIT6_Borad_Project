@@ -25,6 +25,7 @@
 #include "i2c.h"
 #include "quadspi.h"
 #include "spi.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
@@ -107,9 +108,9 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_TIM7_Init();
   MX_ETH_Init();
   MX_FDCAN1_Init();
-  MX_FDCAN2_Init();
   MX_I2C1_Init();
   MX_QUADSPI_Init();
   MX_SPI4_Init();
