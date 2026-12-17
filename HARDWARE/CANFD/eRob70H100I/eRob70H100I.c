@@ -892,7 +892,7 @@ static eRob_Status_t prv_axis_configure_hw(eRob_Axis_t *axis)
         return st;
     }
 
-    /* 4. 配置默认轮廓速度与加减速度 (3 RPM, 0.5s) */
+    /* 4. 配置默认轮廓速度与加减速度 (15 RPM, 0.5s) */
     st = eRob_AxisSetProfile(axis,
                              axis->cfg.default_rpm,
                              axis->cfg.default_acc_time_s,

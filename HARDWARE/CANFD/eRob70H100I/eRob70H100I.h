@@ -47,13 +47,13 @@ extern "C" {
 #define EROB_MIN_ACC_DEC_TIME_S         (0.3f)
 #define EROB_MAX_ACC_VEL_RATIO          (3U)
 
-/** 首调默认低速轮廓参数: 5 RPM (26214 count/s), 加减速 0.5s (52428 count/s^2) */
-#define EROB_DEFAULT_SPEED_RPM          (5.0f)
+/** 默认轮廓参数 : 15 RPM (131072 count/s), 加减速 0.5s (262144 count/s^2) */
+#define EROB_DEFAULT_SPEED_RPM          (15.0f)
 #define EROB_DEFAULT_ACC_TIME_S         (0.5f)
 #define EROB_DEFAULT_DEC_TIME_S         (0.5f)
-#define EROB_DEFAULT_SPEED_CPS          (26214U)
-#define EROB_DEFAULT_ACC_CPS2           (52428U)
-#define EROB_DEFAULT_DEC_CPS2           (52428U)
+#define EROB_DEFAULT_SPEED_CPS          (131072U)
+#define EROB_DEFAULT_ACC_CPS2           (262144U)
+#define EROB_DEFAULT_DEC_CPS2           (262144U)
 
 /** 母线电压正常安全范围 (mV) */
 #define EROB_VBUS_MIN_MV                (44000)
@@ -188,7 +188,7 @@ typedef struct
     int32_t  zero_pos_counts;          /* 机械标零偏移 (默认 262144) */
     int32_t  soft_limit_min_counts;    /* 最小软限位 counts (默认 7282, -175°) */
     int32_t  soft_limit_max_counts;    /* 最大软限位 counts (默认 517006, +175°) */
-    float    default_rpm;              /* 默认轮廓速度 (RPM, 默认 3.0) */
+    float    default_rpm;              /* 默认轮廓速度 (RPM, 默认 15.0) */
     float    default_acc_time_s;       /* 默认加速时间 (s, 默认 0.5) */
     float    default_dec_time_s;       /* 默认减速时间 (s, 默认 0.5) */
 } eRob_AxisConfig_t;
@@ -283,7 +283,7 @@ eRob_Status_t eRob_WriteCmd(uint8_t node_id, uint16_t index, uint8_t has_arg, in
 /* ============================= 单轴生命周期与控制 API ============================= */
 
 /**
- * @brief  填充单轴默认安全配置 (3 RPM / 0.5s 加减速 / 软限位 [-175°, +175°])
+ * @brief  填充单轴默认安全配置 (15 RPM / 0.5s 加减速 / 软限位 [-175°, +175°])
  */
 void eRob_AxisConfigDefault(eRob_AxisConfig_t *cfg, uint8_t node_id);
 
