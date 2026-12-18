@@ -108,39 +108,6 @@ static void prv_dwt_init(void)
     s_bus.dwt_ready = (DWT->CYCCNT != start_cyc) ? 1U : 0U;
 }
 
-static uint32_t prv_len_to_fdcan_dlc(uint8_t len)
-{
-    switch (len)
-    {
-        case 0U: return FDCAN_DLC_BYTES_0;
-        case 1U: return FDCAN_DLC_BYTES_1;
-        case 2U: return FDCAN_DLC_BYTES_2;
-        case 3U: return FDCAN_DLC_BYTES_3;
-        case 4U: return FDCAN_DLC_BYTES_4;
-        case 5U: return FDCAN_DLC_BYTES_5;
-        case 6U: return FDCAN_DLC_BYTES_6;
-        case 7U: return FDCAN_DLC_BYTES_7;
-        default: return FDCAN_DLC_BYTES_8;
-    }
-}
-
-static uint8_t prv_fdcan_dlc_to_len(uint32_t dlc)
-{
-    switch (dlc)
-    {
-        case FDCAN_DLC_BYTES_0: return 0U;
-        case FDCAN_DLC_BYTES_1: return 1U;
-        case FDCAN_DLC_BYTES_2: return 2U;
-        case FDCAN_DLC_BYTES_3: return 3U;
-        case FDCAN_DLC_BYTES_4: return 4U;
-        case FDCAN_DLC_BYTES_5: return 5U;
-        case FDCAN_DLC_BYTES_6: return 6U;
-        case FDCAN_DLC_BYTES_7: return 7U;
-        case FDCAN_DLC_BYTES_8: return 8U;
-        default:                return 0U;
-    }
-}
-
 static const char *prv_lec_to_str(uint32_t lec)
 {
     switch (lec)
@@ -205,7 +172,7 @@ static eRob_Status_t prv_send_std_frame(uint32_t std_id, const uint8_t *data, ui
     tx_hdr.Identifier          = std_id & 0x7FFU;
     tx_hdr.IdType              = FDCAN_STANDARD_ID;
     tx_hdr.TxFrameType         = FDCAN_DATA_FRAME;
-    tx_hdr.DataLength          = prv_len_to_fdcan_dlc(len);
+    tx_hdr.DataLength          = len;
     tx_hdr.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
     tx_hdr.BitRateSwitch       = FDCAN_BRS_OFF;
     tx_hdr.FDFormat            = FDCAN_CLASSIC_CAN;
@@ -364,10 +331,7 @@ static eRob_Status_t prv_transact(uint8_t node_id,
     deadline   = start_tick + EROB_XACT_TIMEOUT_MS;
 
     st = prv_send_std_frame(tx_id, tx_data, tx_len, &tx_buf_mask);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     for (;;)
     {
@@ -465,7 +429,7 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
         }
 
         frame.std_id  = rx_hdr.Identifier & 0x7FFU;
-        frame.dlc     = prv_fdcan_dlc_to_len(rx_hdr.DataLength);
+        frame.dlc     = (rx_hdr.DataLength <= FDCAN_DLC_BYTES_8) ? (uint8_t)rx_hdr.DataLength : 0U;
         frame.tick_ms = HAL_GetTick();
 
         if ((s_rx_queue == NULL) || (osMessageQueuePut(s_rx_queue, &frame, 0U, 0U) != osOK))
@@ -654,7 +618,12 @@ eRob_Status_t eRob_WriteSubReg(uint8_t node_id, uint16_t index, uint16_t sub_ind
     return prv_transact(node_id, EROB_XACT_WRITE, tx, 8U, NULL, out_comm_err, 0U);
 }
 
-eRob_Status_t eRob_WriteCmd(uint8_t node_id, uint16_t index, uint8_t has_arg, int32_t arg, uint32_t *out_comm_err)
+static eRob_Status_t prv_write_cmd(uint8_t node_id,
+                                   uint16_t index,
+                                   uint8_t has_arg,
+                                   int32_t arg,
+                                   uint32_t *out_comm_err,
+                                   uint8_t bypass_quiet)
 {
     uint8_t tx[6];
     uint8_t len;
@@ -670,7 +639,12 @@ eRob_Status_t eRob_WriteCmd(uint8_t node_id, uint16_t index, uint8_t has_arg, in
         len = 2U;
     }
 
-    return prv_transact(node_id, EROB_XACT_WRITE, tx, len, NULL, out_comm_err, 0U);
+    return prv_transact(node_id, EROB_XACT_WRITE, tx, len, NULL, out_comm_err, bypass_quiet);
+}
+
+eRob_Status_t eRob_WriteCmd(uint8_t node_id, uint16_t index, uint8_t has_arg, int32_t arg, uint32_t *out_comm_err)
+{
+    return prv_write_cmd(node_id, index, has_arg, arg, out_comm_err, 0U);
 }
 
 static void prv_set_state(eRob_Axis_t *axis, eRob_State_t new_state, const char *reason)
@@ -712,23 +686,10 @@ static eRob_Status_t prv_axis_write_reg(eRob_Axis_t *axis, uint16_t index, int32
 
 static eRob_Status_t prv_axis_write_cmd(eRob_Axis_t *axis, uint16_t index, uint8_t has_arg, int32_t arg, uint8_t bypass_quiet)
 {
-    uint8_t       tx[6];
-    uint8_t       len;
     uint32_t      comm_err = EROB_COMM_ERR_NONE;
     eRob_Status_t st;
 
-    prv_put_be16(&tx[0], index);
-    if (has_arg != 0U)
-    {
-        prv_put_be32(&tx[2], (uint32_t)arg);
-        len = 6U;
-    }
-    else
-    {
-        len = 2U;
-    }
-
-    st = prv_transact(axis->cfg.node_id, EROB_XACT_WRITE, tx, len, NULL, &comm_err, bypass_quiet);
+    st = prv_write_cmd(axis->cfg.node_id, index, has_arg, arg, &comm_err, bypass_quiet);
     if (st == EROB_ERR_PROTO_NAK)
     {
         prv_record_comm_err(axis, index, comm_err);
@@ -796,64 +757,38 @@ static eRob_Status_t prv_axis_configure_hw(eRob_Axis_t *axis)
     }
 
     st = eRob_ReadSubReg(axis->cfg.node_id, EROB_REG_VERSION, EROB_SUB_FW_VERSION, &val);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
     axis->fw_version = (uint32_t)val;
 
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_ACTUAL_POS, &axis->actual_pos_counts);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_ERROR_CODE, &val);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
     axis->error_code = (uint32_t)val;
 
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_DC_BUS_VOLTAGE, &axis->dc_bus_mv);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_TARGET_STATE, &axis->target_state);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     /* 补充读取温度/电流/速度用于启动快照 (仅忽略读异常 0x80, 超时/总线错立即返回) */
-    st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_POWER_TEMP, &val);
-    if (st == EROB_OK)
-    {
-        axis->power_temp_c = val;
-    }
-    else if (st != EROB_ERR_READ_ABNORMAL)
+    st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_POWER_TEMP, &axis->power_temp_c);
+    if ((st != EROB_OK) && (st != EROB_ERR_READ_ABNORMAL))
     {
         return st;
     }
 
-    st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_ACTUAL_CURRENT, &val);
-    if (st == EROB_OK)
-    {
-        axis->actual_current_ma = val;
-    }
-    else if (st != EROB_ERR_READ_ABNORMAL)
+    st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_ACTUAL_CURRENT, &axis->actual_current_ma);
+    if ((st != EROB_OK) && (st != EROB_ERR_READ_ABNORMAL))
     {
         return st;
     }
 
-    st = eRob_ReadSubReg(axis->cfg.node_id, EROB_REG_ACTUAL_SPEED, EROB_SUB_ACTUAL_SPEED_LOAD, &val);
-    if (st == EROB_OK)
-    {
-        axis->actual_speed_cps = val;
-    }
-    else if (st != EROB_ERR_READ_ABNORMAL)
+    st = eRob_ReadSubReg(axis->cfg.node_id, EROB_REG_ACTUAL_SPEED,
+                         EROB_SUB_ACTUAL_SPEED_LOAD, &axis->actual_speed_cps);
+    if ((st != EROB_OK) && (st != EROB_ERR_READ_ABNORMAL))
     {
         return st;
     }
@@ -870,10 +805,7 @@ static eRob_Status_t prv_axis_configure_hw(eRob_Axis_t *axis)
             return st_stop;
         }
         st = prv_axis_write_cmd(axis, EROB_CMD_ENABLE_MOTOR, 1U, 0, 0U);
-        if (st != EROB_OK)
-        {
-            return st;
-        }
+        if (st != EROB_OK) { return st; }
         axis->disable_tick_ms = osKernelGetTickCount();
         axis->has_disabled    = 1U;
         axis->target_state    = EROB_TGT_POWER_OFF;
@@ -881,33 +813,21 @@ static eRob_Status_t prv_axis_configure_hw(eRob_Axis_t *axis)
 
     /* 3. 配置位置控制模式 (0x004E = 3) 与目标位置运动模式 (0x008D = 1) */
     st = prv_axis_write_reg(axis, EROB_REG_OP_MODE, EROB_OPMODE_POSITION);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     st = prv_axis_write_reg(axis, EROB_REG_MOTION_MODE, EROB_MOTION_TARGET_POS);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     /* 4. 配置默认轮廓速度与加减速度 (15 RPM, 0.5s) */
     st = eRob_AxisSetProfile(axis,
                              axis->cfg.default_rpm,
                              axis->cfg.default_acc_time_s,
                              axis->cfg.default_dec_time_s);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     /* 5. 清相对位移寄存器 0x0087 = 0, 同步目标位置为当前实际位置 */
     st = prv_axis_write_reg(axis, EROB_REG_TARGET_REL_POS, 0);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     axis->target_pos_counts = axis->actual_pos_counts;
     axis->comm_fail_cnt     = 0U;
@@ -953,10 +873,7 @@ eRob_Status_t eRob_AxisPrepareBootWait(eRob_Axis_t *axis, const eRob_AxisConfig_
     }
 
     st = prv_validate_config(cfg);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     (void)memset(axis, 0, sizeof(*axis));
     axis->cfg    = *cfg;
@@ -988,10 +905,7 @@ eRob_Status_t eRob_AxisInit(eRob_Axis_t *axis, const eRob_AxisConfig_t *cfg)
     if (cfg != NULL)
     {
         st = prv_validate_config(cfg);
-        if (st != EROB_OK)
-        {
-            return st;
-        }
+        if (st != EROB_OK) { return st; }
         if (axis->inited == 0U)
         {
             (void)memset(axis, 0, sizeof(*axis));
@@ -1015,10 +929,7 @@ eRob_Status_t eRob_AxisInit(eRob_Axis_t *axis, const eRob_AxisConfig_t *cfg)
     if (s_bus.inited == 0U)
     {
         st = eRob_BusInit();
-        if (st != EROB_OK)
-        {
-            return st;
-        }
+        if (st != EROB_OK) { return st; }
     }
 
     st = prv_axis_configure_hw(axis);
@@ -1326,10 +1237,7 @@ eRob_Status_t eRob_AxisEnable(eRob_Axis_t *axis)
 
     /* 上使能前实时检查 0x001F 设备故障码与 0x0024 母线电压 */
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_ERROR_CODE, &val);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
     axis->error_code = (uint32_t)val;
     if (axis->error_code != 0U)
     {
@@ -1340,10 +1248,7 @@ eRob_Status_t eRob_AxisEnable(eRob_Axis_t *axis)
     }
 
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_DC_BUS_VOLTAGE, &axis->dc_bus_mv);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
     if ((axis->dc_bus_mv < EROB_VBUS_MIN_MV) || (axis->dc_bus_mv > EROB_VBUS_MAX_MV))
     {
         ULOG_ERROR("[eRob%u] Enable rejected: Vbus=%ld mV out of [%d, %d] mV",
@@ -1487,15 +1392,31 @@ eRob_Status_t eRob_AxisEmergencyStop(eRob_Axis_t *axis)
     return (st_stop != EROB_OK) ? st_stop : st_dis;
 }
 
+static uint32_t prv_profile_accel(uint32_t speed, float time_s)
+{
+    uint32_t max_accel = speed * EROB_MAX_ACC_VEL_RATIO;
+    uint32_t accel;
+
+    if (time_s < EROB_MIN_ACC_DEC_TIME_S)
+    {
+        time_s = EROB_MIN_ACC_DEC_TIME_S;
+    }
+
+    accel = (uint32_t)((double)speed / (double)time_s + 0.5);
+    if (accel < 1U)
+    {
+        return 1U;
+    }
+
+    return (accel > max_accel) ? max_accel : accel;
+}
+
 eRob_Status_t eRob_AxisSetProfile(eRob_Axis_t *axis, float rpm, float acc_time_s, float dec_time_s)
 {
     double        vel_d;
-    double        acc_d;
-    double        dec_d;
     uint32_t      vel_cps;
     uint32_t      acc_cps2;
     uint32_t      dec_cps2;
-    uint32_t      max_acc_dec;
     eRob_Status_t st;
 
     if ((axis == NULL) || (axis->inited == 0U))
@@ -1531,61 +1452,17 @@ eRob_Status_t eRob_AxisSetProfile(eRob_Axis_t *axis, float rpm, float acc_time_s
     }
 
     /* 加减速时间下限 >= 0.3s, 加减速度硬钳位 <= min(3 * vel, vel / 0.3) */
-    if (acc_time_s < EROB_MIN_ACC_DEC_TIME_S)
-    {
-        acc_time_s = EROB_MIN_ACC_DEC_TIME_S;
-    }
-    if (dec_time_s < EROB_MIN_ACC_DEC_TIME_S)
-    {
-        dec_time_s = EROB_MIN_ACC_DEC_TIME_S;
-    }
-
-    max_acc_dec = vel_cps * EROB_MAX_ACC_VEL_RATIO;
-    if (max_acc_dec < 1U)
-    {
-        max_acc_dec = 1U;
-    }
-
-    acc_d    = (double)vel_cps / (double)acc_time_s;
-    dec_d    = (double)vel_cps / (double)dec_time_s;
-    acc_cps2 = (uint32_t)(acc_d + 0.5);
-    dec_cps2 = (uint32_t)(dec_d + 0.5);
-
-    if (acc_cps2 < 1U)
-    {
-        acc_cps2 = 1U;
-    }
-    if (acc_cps2 > max_acc_dec)
-    {
-        acc_cps2 = max_acc_dec;
-    }
-
-    if (dec_cps2 < 1U)
-    {
-        dec_cps2 = 1U;
-    }
-    if (dec_cps2 > max_acc_dec)
-    {
-        dec_cps2 = max_acc_dec;
-    }
+    acc_cps2 = prv_profile_accel(vel_cps, acc_time_s);
+    dec_cps2 = prv_profile_accel(vel_cps, dec_time_s);
 
     st = prv_axis_write_reg(axis, EROB_REG_PROFILE_SPEED, (int32_t)vel_cps);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     st = prv_axis_write_reg(axis, EROB_REG_PROFILE_ACC, (int32_t)acc_cps2);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     st = prv_axis_write_reg(axis, EROB_REG_PROFILE_DEC, (int32_t)dec_cps2);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     axis->profile_speed_cps = vel_cps;
     axis->profile_acc_cps2  = acc_cps2;
@@ -1604,11 +1481,6 @@ static eRob_Status_t prv_move_abs_counts(eRob_Axis_t *axis, int32_t target_count
     int32_t       val = 0;
     eRob_Status_t st;
     uint32_t      since_en;
-
-    if ((axis == NULL) || (axis->inited == 0U))
-    {
-        return EROB_ERR_NOT_INIT;
-    }
 
     /* 1. 状态机门禁: 仅允许在 ENABLED_IDLE 静止就绪态下发目标 */
     if ((axis->state == EROB_STATE_BOOT_WAIT) || (axis->state == EROB_STATE_ENABLING_WAIT))
@@ -1653,10 +1525,7 @@ static eRob_Status_t prv_move_abs_counts(eRob_Axis_t *axis, int32_t target_count
 
     /* 3. 发令前实时读取 0x001F / 0x010C / 0x0020 确认无故障且彻底静止 (严格防 0x0015) */
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_ERROR_CODE, &val);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
     axis->error_code = (uint32_t)val;
     if (axis->error_code != 0U)
     {
@@ -1665,10 +1534,7 @@ static eRob_Status_t prv_move_abs_counts(eRob_Axis_t *axis, int32_t target_count
     }
 
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_TARGET_STATE, &axis->target_state);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
     if (axis->target_state == EROB_TGT_POWER_OFF)
     {
         prv_set_state(axis, EROB_STATE_DISABLED, "drive OFF before move");
@@ -1676,10 +1542,7 @@ static eRob_Status_t prv_move_abs_counts(eRob_Axis_t *axis, int32_t target_count
     }
 
     st = eRob_ReadReg(axis->cfg.node_id, EROB_REG_OP_STATE, &axis->op_state);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     if (((axis->target_state != EROB_TGT_POWER_ON) && (axis->target_state != EROB_TGT_ACHIEVE_TARGET)) ||
         (axis->op_state != EROB_OPSTATE_STOP))
@@ -1690,22 +1553,13 @@ static eRob_Status_t prv_move_abs_counts(eRob_Axis_t *axis, int32_t target_count
 
     /* 4. 严格按《eRunner》7.4.1 顺序下发: 0x0087=0 -> 0x0086=target -> 0x0083 */
     st = prv_axis_write_reg(axis, EROB_REG_TARGET_REL_POS, 0);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     st = prv_axis_write_reg(axis, EROB_REG_TARGET_ABS_POS, target_counts);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     st = prv_axis_write_cmd(axis, EROB_CMD_START_MOTION, 0U, 0, 0U);
-    if (st != EROB_OK)
-    {
-        return st;
-    }
+    if (st != EROB_OK) { return st; }
 
     axis->target_pos_counts = target_counts;
     prv_set_state(axis, EROB_STATE_MOVING, "0x0083 start motion sent");
@@ -1727,8 +1581,6 @@ eRob_Status_t eRob_AxisMoveAbsDeg(eRob_Axis_t *axis, float deg_from_zero)
 
 eRob_Status_t eRob_AxisMoveRelDeg(eRob_Axis_t *axis, float delta_deg)
 {
-    double  delta_d;
-    int32_t delta_counts;
     int32_t target_counts;
 
     if ((axis == NULL) || (axis->inited == 0U))
@@ -1736,10 +1588,7 @@ eRob_Status_t eRob_AxisMoveRelDeg(eRob_Axis_t *axis, float delta_deg)
         return EROB_ERR_NOT_INIT;
     }
 
-    delta_d      = ((double)delta_deg * (double)EROB_ENCODER_CPR) / 360.0;
-    delta_counts = (delta_d >= 0.0) ? (int32_t)(delta_d + 0.5) : (int32_t)(delta_d - 0.5);
-    target_counts = axis->actual_pos_counts + delta_counts;
-
+    target_counts = eRob_DegToCounts(delta_deg, axis->actual_pos_counts);
     return prv_move_abs_counts(axis, target_counts);
 }
 

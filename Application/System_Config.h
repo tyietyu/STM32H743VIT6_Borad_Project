@@ -7,5 +7,6 @@
 #include "at24c02.h"
 #include "w25q128.h"
 #include "eRob70H100I.h"
+#include "eRob_App.h"
 
 #endif /* _SYSTEM_CONFIG_H_ */
