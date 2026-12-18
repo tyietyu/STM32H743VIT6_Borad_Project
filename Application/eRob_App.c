@@ -16,8 +16,21 @@ static eRob_KeyCmd_t      s_can_cmd_queue_buf[EROB_CMD_QUEUE_DEPTH];
 static osMessageQueueId_t s_can_cmd_queue = NULL;
 static volatile uint8_t   s_estop_pending = 0U;
 static eRob_Axis_t        s_erob_axis;
+static uint8_t            s_step_to_target = 1U;  /* 往返测试方向标志: 1 去 target_deg, 0 回 0° */
 
 /* ============================= 内部辅助函数 ============================= */
+
+static float prv_fabsf(float x)
+{
+  return (x < 0.0f) ? -x : x;
+}
+
+/* 按当前角度距 0° 与 target_deg 的远近决定下次往返方向，兼容正负目标角度 */
+static uint8_t prv_calc_next_step_dir(const eRob_Axis_t *axis, float target_deg)
+{
+  float cur_deg = eRob_CountsToDeg(axis->actual_pos_counts, axis->cfg.zero_pos_counts);
+  return (prv_fabsf(cur_deg) <= prv_fabsf(cur_deg - target_deg)) ? 1U : 0U;
+}
 
 static void prv_post_can_cmd(eRob_KeyCmd_t cmd)
 {
@@ -79,7 +92,7 @@ void eRob_App_KeyCanCallback(key_id_t key, key_event_t event, void *user_data)
   }
   else if ((key == KEY_2) && (event == KEY_EVENT_SINGLE_CLICK))
   {
-    prv_post_can_cmd(CMD_STEP_TOGGLE_10DEG);
+    prv_post_can_cmd(CMD_STEP_TARGET_DEG);
   }
   else if ((key == KEY_2) && (event == KEY_EVENT_LONG_PRESS_START))
   {
@@ -87,7 +100,7 @@ void eRob_App_KeyCanCallback(key_id_t key, key_event_t event, void *user_data)
   }
 }
 
-void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_pos10)
+void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, float target_deg)
 {
   eRob_Status_t st;
 
@@ -99,7 +112,7 @@ void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_
       ULOG_ERROR("[eRob%u] E-STOP failed: %s",
                  (unsigned int)axis->cfg.node_id, eRob_StatusName(st));
     }
-    *step_to_pos10 = (eRob_CountsToDeg(axis->actual_pos_counts, axis->cfg.zero_pos_counts) < (EROB_STEP_TEST_DEG * 0.5f)) ? 1U : 0U;
+    s_step_to_target = prv_calc_next_step_dir(axis, target_deg);
     eRob_AxisLogSummary(axis);
     return;
   }
@@ -133,7 +146,7 @@ void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_
         st = eRob_AxisEnable(axis);
         if (st == EROB_OK)
         {
-          *step_to_pos10 = (eRob_CountsToDeg(axis->actual_pos_counts, axis->cfg.zero_pos_counts) < (EROB_STEP_TEST_DEG * 0.5f)) ? 1U : 0U;
+          s_step_to_target = prv_calc_next_step_dir(axis, target_deg);
         }
         else
         {
@@ -163,17 +176,22 @@ void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_
       }
       break;
 
-    case CMD_STEP_TOGGLE_10DEG:
+    case CMD_STEP_TARGET_DEG:
     {
-      float target_deg = (*step_to_pos10 != 0U) ? EROB_STEP_TEST_DEG : 0.0f;
-      st = eRob_AxisMoveAbsDeg(axis, target_deg);
+      float move_deg = (s_step_to_target != 0U) ? target_deg : 0.0f;
+      st = eRob_AxisMoveAbsDeg(axis, move_deg);
       if (st == EROB_OK)
       {
-        ULOG_INFO("[eRob%u] KEY2 MoveAbs -> %s (target=%ld counts)",
+        char          sign_ch  = (move_deg < 0.0f) ? '-' : '+';
+        int32_t       scaled   = (int32_t)(prv_fabsf(move_deg) * 100.0f + 0.5f);
+        long          deg_int  = (long)(scaled / 100);
+        unsigned long deg_frac = (unsigned long)(scaled % 100);
+
+        ULOG_INFO("[eRob%u] KEY2 MoveAbs -> %c%ld.%02lddeg (target=%ld counts)",
                   (unsigned int)axis->cfg.node_id,
-                  (*step_to_pos10 != 0U) ? "+10.00deg" : "+0.00deg",
+                  sign_ch, deg_int, deg_frac,
                   (long)axis->target_pos_counts);
-        *step_to_pos10 ^= 1U;
+        s_step_to_target ^= 1U;
       }
       else
       {
@@ -190,7 +208,7 @@ void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_
   }
 }
 
-void eRob_App_ProcessCmdQueue(eRob_Axis_t *axis, uint8_t *step_to_pos10)
+void eRob_App_ProcessCmdQueue(eRob_Axis_t *axis, float target_deg)
 {
   /* 命令队列绝对优先: 先检查急停标志与队列中是否包含急停指令 */
   if (s_estop_pending != 0U)
@@ -201,7 +219,7 @@ void eRob_App_ProcessCmdQueue(eRob_Axis_t *axis, uint8_t *step_to_pos10)
     {
       while (osMessageQueueGet(s_can_cmd_queue, &discard, NULL, 0U) == osOK) {}
     }
-    eRob_App_ExecCanCmd(axis, CMD_EMERGENCY_STOP, step_to_pos10);
+    eRob_App_ExecCanCmd(axis, CMD_EMERGENCY_STOP, target_deg);
   }
   else if (s_can_cmd_queue != NULL)
   {
@@ -222,13 +240,13 @@ void eRob_App_ProcessCmdQueue(eRob_Axis_t *axis, uint8_t *step_to_pos10)
 
     if (has_estop != 0U)
     {
-      eRob_App_ExecCanCmd(axis, CMD_EMERGENCY_STOP, step_to_pos10);
+      eRob_App_ExecCanCmd(axis, CMD_EMERGENCY_STOP, target_deg);
     }
     else
     {
       for (i = 0U; i < cnt; i++)
       {
-        eRob_App_ExecCanCmd(axis, batch[i], step_to_pos10);
+        eRob_App_ExecCanCmd(axis, batch[i], target_deg);
       }
     }
   }

@@ -29,7 +29,7 @@ typedef enum
   CMD_NONE = 0,
   CMD_TOGGLE_ENABLE,        /* KEY_1 单击: 使能/下使能切换 */
   CMD_DIAG_AND_SAFE_RESET,  /* KEY_1 长按: 停机下使能并打印完整诊断快照 */
-  CMD_STEP_TOGGLE_10DEG,    /* KEY_2 单击: +10° <-> 0° 交替往返点位测试 */
+  CMD_STEP_TARGET_DEG,      /* KEY_2 单击: 交替往返点位测试 */
   CMD_EMERGENCY_STOP        /* KEY_2 长按: 急停并下使能 (无视静默窗优先执行) */
 } eRob_KeyCmd_t;
 
@@ -58,18 +58,18 @@ void eRob_App_KeyCanCallback(key_id_t key, key_event_t event, void *user_data);
 
 /**
  * @brief  执行单条 eRob 控制命令
- * @param  axis          目标轴控制结构体指针
- * @param  cmd           待执行控制命令
- * @param  step_to_pos10 往返点位测试方向状态标志指针
+ * @param  axis       目标轴控制结构体指针
+ * @param  cmd        待执行控制命令
+ * @param  target_deg 往返点位测试目标角度（单位：度，在 target_deg 与 0° 间交替）
  */
-void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, uint8_t *step_to_pos10);
+void eRob_App_ExecCanCmd(eRob_Axis_t *axis, eRob_KeyCmd_t cmd, float target_deg);
 
 /**
  * @brief  在 CANFD 任务周期中消费待处理命令队列（急停标志与队列内急停指令绝对优先）
- * @param  axis          目标轴控制结构体指针
- * @param  step_to_pos10 往返点位测试方向状态标志指针
+ * @param  axis       目标轴控制结构体指针
+ * @param  target_deg 往返点位测试目标角度（单位：度，在 target_deg 与 0° 间交替）
  */
-void eRob_App_ProcessCmdQueue(eRob_Axis_t *axis, uint8_t *step_to_pos10);
+void eRob_App_ProcessCmdQueue(eRob_Axis_t *axis, float target_deg);
 
 #ifdef __cplusplus
 }

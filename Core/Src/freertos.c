@@ -396,7 +396,6 @@ void canfdTask(void *argument)
   eRob_AxisConfig_t cfg;
   eRob_Status_t     bus_st;
   eRob_State_t      prev_state        = EROB_STATE_BOOT_WAIT;
-  uint8_t           step_to_pos10     = 1U;
   uint32_t          next_tick;
   uint32_t          last_summary_tick = 0U;
   uint32_t          last_boot_sec     = 0xFFFFFFFFU;
@@ -430,7 +429,7 @@ void canfdTask(void *argument)
     if (bus_st == EROB_OK)
     {
       /* 1. 命令队列绝对优先: 先检查急停标志与队列中是否包含急停指令 */
-      eRob_App_ProcessCmdQueue(axis, &step_to_pos10);
+      eRob_App_ProcessCmdQueue(axis, EROB_STEP_TEST_DEG);
 
       /* 2. 启动 8s 门限检查与周期轮询 */
       if (axis->state == EROB_STATE_BOOT_WAIT)
